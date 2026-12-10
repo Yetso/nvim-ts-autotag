@@ -249,33 +249,91 @@ local function check_close_tag(close_slash_tag)
     return false
 end
 
-M.close_tag = function()
-    local ok, buf_parser = pcall(vim.treesitter.get_parser)
-    if not ok or not buf_parser then
-        return
-    end
-    buf_parser:parse(true)
-    local result, tag_name = check_close_tag()
-    if result == true and tag_name ~= nil then
-        vim.api.nvim_put({ string.format("</%s>", tag_name) }, "", true, false)
-        vim.cmd([[normal! F>]])
-    elseif utils.is_react_file() and utils.is_react_fragment() then
-        vim.api.nvim_put({ "</>" }, "", true, false)
-        vim.cmd([[normal! F>]])
+local function is_before(regex, range)
+    return function()
+        local cursor = vim.api.nvim_win_get_cursor(0)
+        local line = vim.api.nvim_get_current_line()
+        local char = line:sub(cursor[2] + range, cursor[2] + range)
+        -- only rename when last character is a word
+        if string.match(char, regex) then
+            return true
+        end
+        return false
     end
 end
 
-M.close_slash_tag = function()
-    local ok, buf_parser = pcall(vim.treesitter.get_parser)
-    if not ok or not buf_parser then
+local is_before_word = is_before("%w", 1)
+local is_before_arrow = is_before("<", 0)
+
+--- Keys typing `text` literally: CTRL-V keeps punctuation from triggering 'indentkeys' or abbreviations
+---@param text string
+---@return string
+local function literal_keys(text)
+    return (text:gsub("%p", function(c)
+        return "<C-v>" .. (c == "<" and "<lt>" or c)
+    end))
+end
+
+--- Calls `fn` with the cursor moved back onto the character just typed (where tag detection expects it)
+--- and inserts the text it returns after the cursor as if typed: this makes the text part of the current
+--- insert, and of what `.` repeats.
+---@param fn fun(): string?
+---@param cursor_before boolean leave the cursor before the inserted text
+local function insert_after_typed_char(fn, cursor_before)
+    local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+    -- note: in Replace mode, typing would overwrite the following text
+    if col == 0 or vim.api.nvim_get_mode().mode:sub(1, 1) ~= "i" then
         return
     end
-    buf_parser:parse(true)
-    local result, tag_name = check_close_tag(true)
-    if result == true and tag_name ~= nil then
-        vim.api.nvim_put({ string.format("%s>", tag_name) }, "", true, true)
-        vim.cmd([[normal! F>]])
+    vim.api.nvim_win_set_cursor(0, { row, col - 1 })
+    local ok, text = pcall(fn)
+    vim.api.nvim_win_set_cursor(0, { row, col })
+    if not ok then
+        error(text, 0)
     end
+    if text then
+        local keys = literal_keys(text)
+        if cursor_before then
+            keys = keys .. string.rep("<C-g>U<Left>", vim.fn.strchars(text, true))
+        end
+        vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, true, true), "ni", false)
+    end
+end
+
+--- Called after `>` was typed: inserts the matching closing tag after the cursor
+M.close_tag = function()
+    insert_after_typed_char(function()
+        local ok, buf_parser = pcall(vim.treesitter.get_parser)
+        if not ok or not buf_parser then
+            return
+        end
+        buf_parser:parse(true)
+        local result, tag_name = check_close_tag()
+        if result == true and tag_name ~= nil then
+            return string.format("</%s>", tag_name)
+        elseif utils.is_react_file() and utils.is_react_fragment() then
+            return "</>"
+        end
+    end, true)
+end
+
+--- Called after `/` was typed: completes the closing tag if it follows `<`
+M.close_slash_tag = function()
+    insert_after_typed_char(function()
+        if not is_before_arrow() then
+            return
+        end
+        log.debug("is_before_arrow")
+        local ok, buf_parser = pcall(vim.treesitter.get_parser)
+        if not ok or not buf_parser then
+            return
+        end
+        buf_parser:parse(true)
+        local result, tag_name = check_close_tag(true)
+        if result == true and tag_name ~= nil then
+            return string.format("%s>", tag_name)
+        end
+    end, false)
 end
 
 local function replace_text_node(node, tag_name)
@@ -422,22 +480,6 @@ local function rename_end_tag()
     end
 end
 
-local function is_before(regex, range)
-    return function()
-        local cursor = vim.api.nvim_win_get_cursor(0)
-        local line = vim.api.nvim_get_current_line()
-        local char = line:sub(cursor[2] + range, cursor[2] + range)
-        -- only rename when last character is a word
-        if string.match(char, regex) then
-            return true
-        end
-        return false
-    end
-end
-
-local is_before_word = is_before("%w", 1)
-local is_before_arrow = is_before("<", 0)
-
 M.rename_tag = function()
     if is_before_word() then
         local ok, parser = pcall(vim.treesitter.get_parser)
@@ -470,28 +512,15 @@ M.attach = function(bufnr)
         setup_ts_tag()
         local group = vim.api.nvim_create_augroup("nvim-ts-autotag-" .. bufnr, { clear = true })
         if Setup.get_opts(vim.bo.filetype).enable_close then
-            vim.keymap.set("i", ">", function()
-                local row, col = unpack(vim.api.nvim_win_get_cursor(0))
-                vim.api.nvim_buf_set_text(bufnr, row - 1, col, row - 1, col, { ">" })
-                M.close_tag()
-                vim.api.nvim_win_set_cursor(0, { row, col + 1 })
-            end, {
+            -- note: `>` and the closing tag are typed (not set with the API) so that `.` repeats them
+            vim.keymap.set("i", ">", [[<C-v>><Cmd>lua require("nvim-ts-autotag.internal").close_tag()<CR>]], {
                 noremap = true,
                 silent = true,
                 buffer = bufnr,
             })
         end
         if Setup.get_opts(vim.bo.filetype).enable_close_on_slash then
-            vim.keymap.set("i", "/", function()
-                local row, col = unpack(vim.api.nvim_win_get_cursor(0))
-                vim.api.nvim_buf_set_text(bufnr, row - 1, col, row - 1, col, { "/" })
-                if is_before_arrow() then
-                    log.debug("is_before_arrow")
-                    M.close_slash_tag()
-                end
-                local new_row, new_col = unpack(vim.api.nvim_win_get_cursor(0))
-                vim.api.nvim_win_set_cursor(0, { new_row, new_col + 1 })
-            end, {
+            vim.keymap.set("i", "/", [[<C-v>/<Cmd>lua require("nvim-ts-autotag.internal").close_slash_tag()<CR>]], {
                 noremap = true,
                 silent = true,
                 buffer = bufnr,
