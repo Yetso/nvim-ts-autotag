@@ -199,6 +199,15 @@ local data = {
         before = [[<div class="aa|"> </div>  ]],
         after = [[<div class="aa/|"> </div>  ]],
     },
+    {
+        name = "23 html close tag after inputting / is repeated by dot",
+        filepath = "./sample/index.html",
+        filetype = "html",
+        linenr = 10,
+        key = [[<esc>A</<esc>j$.]],
+        before = { "<div>|", "<div>" },
+        after = { "<div></div>", "<div></div>|" },
+    },
 }
 
 local autotag = require("nvim-ts-autotag")

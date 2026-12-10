@@ -273,6 +273,15 @@ local data = {
         before = [[<div| ]],
         after = [[<div>|</div>]],
     },
+    {
+        name = "30 html close tag is repeated by dot",
+        filepath = "./sample/index.html",
+        filetype = "html",
+        linenr = 10,
+        key = [[<div><esc>j0.]],
+        before = { "|", "" },
+        after = { "<div></div>", "<div>|</div>" },
+    },
 }
 
 local autotag = require("nvim-ts-autotag")
