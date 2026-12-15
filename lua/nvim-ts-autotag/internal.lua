@@ -275,6 +275,16 @@ local function literal_keys(text)
     end))
 end
 
+-- 'eventignore' to restore once the text inserted by insert_after_typed_char() has been typed
+local saved_eventignore = nil
+
+M.restore_eventignore = function()
+    if saved_eventignore then
+        vim.go.eventignore = saved_eventignore
+        saved_eventignore = nil
+    end
+end
+
 --- Calls `fn` with the cursor moved back onto the character just typed (where tag detection expects it)
 --- and inserts the text it returns after the cursor as if typed: this makes the text part of the current
 --- insert, and of what `.` repeats.
@@ -297,6 +307,13 @@ local function insert_after_typed_char(fn, cursor_before)
         if cursor_before then
             keys = keys .. string.rep("<C-g>U<Left>", vim.fn.strchars(text, true))
         end
+        -- The user didn't type this text: ignore InsertCharPre while it is typed, as the API insert did, or
+        -- completion plugins (blink.cmp) take its last letter as typed and open their menu
+        if not saved_eventignore then
+            saved_eventignore = vim.go.eventignore
+            vim.go.eventignore = saved_eventignore == "" and "InsertCharPre" or saved_eventignore .. ",InsertCharPre"
+        end
+        keys = keys .. [[<Cmd>lua require("nvim-ts-autotag.internal").restore_eventignore()<CR>]]
         vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, true, true), "ni", false)
     end
 end
