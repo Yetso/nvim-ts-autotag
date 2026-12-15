@@ -263,7 +263,24 @@ local function move_cursor_left(n)
     return string.rep(keycode("<C-G>U<Left>"), n)
 end
 
+-- 'eventignore' to restore once the text inserted by feedkeys() has been typed
+local saved_eventignore = nil
+
+M.restore_eventignore = function()
+    if saved_eventignore then
+        vim.go.eventignore = saved_eventignore
+        saved_eventignore = nil
+    end
+end
+
 local function feedkeys(keys)
+    -- The user didn't type this text: ignore InsertCharPre while it is typed, as the API insert did, or
+    -- completion plugins (blink.cmp) take its last letter as typed and open their menu
+    if not saved_eventignore then
+        saved_eventignore = vim.go.eventignore
+        vim.go.eventignore = saved_eventignore == "" and "InsertCharPre" or saved_eventignore .. ",InsertCharPre"
+    end
+    keys = keys .. keycode([[<Cmd>lua require("nvim-ts-autotag.internal").restore_eventignore()<CR>]])
     if not vim.o.lazyredraw then
         -- 'lz' is short for 'lazyredraw'
         keys = keycode("<Cmd>set lz<CR>") .. keys .. keycode("<Cmd>set nolz<CR>")
