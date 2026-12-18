@@ -275,13 +275,22 @@ local function literal_keys(text)
     end))
 end
 
--- 'eventignore' to restore once the text inserted by insert_after_typed_char() has been typed
+-- 'eventignore' and 'textwidth' to restore once the text inserted by insert_after_typed_char() has been typed
 local saved_eventignore = nil
+local saved_textwidth = nil ---@type {buf: integer, value: integer}?
+local restore_group = vim.api.nvim_create_augroup("nvim-ts-autotag-restore", { clear = true })
 
 M.restore_eventignore = function()
+    vim.api.nvim_clear_autocmds({ group = restore_group })
     if saved_eventignore then
         vim.go.eventignore = saved_eventignore
         saved_eventignore = nil
+    end
+    if saved_textwidth then
+        if vim.api.nvim_buf_is_valid(saved_textwidth.buf) then
+            vim.bo[saved_textwidth.buf].textwidth = saved_textwidth.value
+        end
+        saved_textwidth = nil
     end
 end
 
@@ -313,6 +322,19 @@ local function insert_after_typed_char(fn, cursor_before)
             saved_eventignore = vim.go.eventignore
             vim.go.eventignore = saved_eventignore == "" and "InsertCharPre" or saved_eventignore .. ",InsertCharPre"
         end
+        -- Typed text is auto-wrapped at 'textwidth', which could break the line inside the tag
+        if not saved_textwidth then
+            local buf = vim.api.nvim_get_current_buf()
+            saved_textwidth = { buf = buf, value = vim.bo[buf].textwidth }
+            vim.bo[buf].textwidth = 0
+        end
+        -- Fallback in case the typeahead is discarded before the <Cmd> below restores the options
+        vim.api.nvim_clear_autocmds({ group = restore_group })
+        vim.api.nvim_create_autocmd("InsertLeave", {
+            group = restore_group,
+            once = true,
+            callback = M.restore_eventignore,
+        })
         keys = keys .. [[<Cmd>lua require("nvim-ts-autotag.internal").restore_eventignore()<CR>]]
         vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, true, true), "ni", false)
     end
