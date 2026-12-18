@@ -263,13 +263,22 @@ local function move_cursor_left(n)
     return string.rep(keycode("<C-G>U<Left>"), n)
 end
 
--- 'eventignore' to restore once the text inserted by feedkeys() has been typed
+-- 'eventignore' and 'textwidth' to restore once the text inserted by feedkeys() has been typed
 local saved_eventignore = nil
+local saved_textwidth = nil ---@type {buf: integer, value: integer}?
+local restore_group = vim.api.nvim_create_augroup("nvim-ts-autotag-restore", { clear = true })
 
 M.restore_eventignore = function()
+    vim.api.nvim_clear_autocmds({ group = restore_group })
     if saved_eventignore then
         vim.go.eventignore = saved_eventignore
         saved_eventignore = nil
+    end
+    if saved_textwidth then
+        if vim.api.nvim_buf_is_valid(saved_textwidth.buf) then
+            vim.bo[saved_textwidth.buf].textwidth = saved_textwidth.value
+        end
+        saved_textwidth = nil
     end
 end
 
@@ -280,6 +289,19 @@ local function feedkeys(keys)
         saved_eventignore = vim.go.eventignore
         vim.go.eventignore = saved_eventignore == "" and "InsertCharPre" or saved_eventignore .. ",InsertCharPre"
     end
+    -- Typed text is auto-wrapped at 'textwidth', which could break the line inside the tag
+    if not saved_textwidth then
+        local buf = vim.api.nvim_get_current_buf()
+        saved_textwidth = { buf = buf, value = vim.bo[buf].textwidth }
+        vim.bo[buf].textwidth = 0
+    end
+    -- Fallback in case the typeahead is discarded before the <Cmd> below restores the options
+    vim.api.nvim_clear_autocmds({ group = restore_group })
+    vim.api.nvim_create_autocmd("InsertLeave", {
+        group = restore_group,
+        once = true,
+        callback = M.restore_eventignore,
+    })
     keys = keys .. keycode([[<Cmd>lua require("nvim-ts-autotag.internal").restore_eventignore()<CR>]])
     if not vim.o.lazyredraw then
         -- 'lz' is short for 'lazyredraw'
